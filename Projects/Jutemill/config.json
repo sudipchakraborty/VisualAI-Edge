@@ -1,12 +1,19 @@
 {
     "camera": {
-        "rtsp_url": "rtsp://admin:ZAMOUF@192.168.0.137:554/H.264",
-        "transport": "tcp",
+        "rtsp_url": "rtsp://admin:ZAMOUF@192.168.0.137:554/Streaming/Channels/102",
+        "transport": "udp",
         "buffer_size": 1,
         "reconnect_delay_seconds": 2.0,
+        "read_timeout_seconds": 2.0,
+        "hardware_acceleration": true,
         "window_name": "Jutemill RTSP Test",
         "window_width": 640,
         "window_height": 360
+    },
+    "alert_server": {
+        "enabled": true,
+        "host": "127.0.0.1",
+        "port": 5000
     },
     "bathroom_monitor": {
         "enabled": false,
