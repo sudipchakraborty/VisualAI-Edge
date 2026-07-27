@@ -1,0 +1,35 @@
+{
+    "camera": {
+        "rtsp_url": "rtsp://admin:ZAMOUF@192.168.0.137:554/H.264",
+        "transport": "tcp",
+        "buffer_size": 1,
+        "reconnect_delay_seconds": 2.0,
+        "window_name": "Jutemill RTSP Test",
+        "window_width": 640,
+        "window_height": 360
+    },
+    "bathroom_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/yolov8n.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.3,
+        "reference_frame_width": 639,
+        "reference_frame_height": 370,
+        "entrance_zone": [245, 75, 295, 190],
+        "crossing_line_y": 175,
+        "entry_direction": "up",
+        "maximum_tracking_distance": 80,
+        "maximum_missed_frames": 12,
+        "alarm_duration_seconds": 5,
+        "alarm_cooldown_seconds": 10
+    },
+    "flame_monitor": {
+        "enabled": false,
+        "minimum_area": 20,
+        "maximum_area": 5000,
+        "motion_threshold": 12,
+        "minimum_consecutive_frames": 3,
+        "alarm_duration_seconds": 5,
+        "alarm_cooldown_seconds": 10
+    }
+}
