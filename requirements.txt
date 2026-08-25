@@ -13,11 +13,13 @@ supervision
 scipy
 filterpy
 pillow
+PySide6
 # "python-socketio[client]"
 
 fastapi
 uvicorn[standard]
 python-socketio[client]
+paho-mqtt
 aiortc
 av
 

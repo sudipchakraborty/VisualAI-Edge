@@ -1,5 +1,7 @@
 {
     "camera": {
+        "source_type": "rtsp",
+        "source_value": "rtsp://admin:ZAMOUF@192.168.0.137:554/Streaming/Channels/102",
         "rtsp_url": "rtsp://admin:ZAMOUF@192.168.0.137:554/Streaming/Channels/102",
         "transport": "udp",
         "buffer_size": 1,
@@ -11,9 +13,41 @@
         "window_height": 360
     },
     "alert_server": {
-        "enabled": true,
+        "enabled": false,
         "host": "127.0.0.1",
         "port": 5000
+    },
+    "mqtt": {
+        "enabled": true,
+        "host": "178.238.231.143",
+        "port": 1883,
+        "topic": "test/topic",
+        "qos": 1,
+        "keepalive": 60,
+        "use_tls": false,
+        "username_env": "MQTT_USERNAME",
+        "password_env": "MQTT_PASSWORD"
+    },
+    "video_sender": {
+        "enabled": true,
+        "host": "0.0.0.0",
+        "port": 8000,
+        "fps": 15,
+        "target_width": 320,
+        "target_height": 180,
+        "copy_frames": true,
+        "preferred_codec": "video/H264",
+        "ice_servers": []
+    },
+    "media_publisher": {
+        "enabled": false,
+        "url": "rtsp://127.0.0.1:8554/jutemill-gate",
+        "fps": 10,
+        "bitrate": 1500000,
+        "codec": "libx264",
+        "transport": "tcp",
+        "reconnect_delay_seconds": 3,
+        "copy_frames": true
     },
     "bathroom_monitor": {
         "enabled": false,
@@ -22,13 +56,108 @@
         "confidence_threshold": 0.3,
         "reference_frame_width": 639,
         "reference_frame_height": 370,
-        "entrance_zone": [245, 75, 295, 190],
+        "entrance_zone": [
+            245,
+            75,
+            295,
+            190
+        ],
         "crossing_line_y": 175,
         "entry_direction": "up",
         "maximum_tracking_distance": 80,
         "maximum_missed_frames": 12,
         "alarm_duration_seconds": 5,
         "alarm_cooldown_seconds": 10
+    },
+    "people_presence_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/yolov8n.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.35,
+        "night_start_hour": 18,
+        "night_end_hour": 6,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 10
+    },
+    "gate_approach_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/yolov8n.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.35,
+        "gate_target": [
+            0.5,
+            0.2
+        ],
+        "approach_region": [
+            0.1,
+            0.15,
+            0.9,
+            0.95
+        ],
+        "movement_window_frames": 6,
+        "minimum_progress_ratio": 0.04,
+        "minimum_directional_ratio": 0.7,
+        "maximum_tracking_distance_ratio": 0.12,
+        "maximum_missed_frames": 12,
+        "alert_cooldown_seconds": 10
+    },
+    "mask_detection_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/mask_detection.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.25,
+        "mask_class_names": [
+            "Bermasker"
+        ],
+        "minimum_consecutive_frames": 2,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 5
+    },
+    "smoke_detection_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/smoke_detection.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.3,
+        "smoke_class_names": [
+            "smoke"
+        ],
+        "minimum_consecutive_frames": 3,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 5
+    },
+    "gloves_detection_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/gloves_detection.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.3,
+        "gloves_class_names": [
+            "Gloves"
+        ],
+        "minimum_consecutive_frames": 3,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 5
+    },
+    "gun_detection_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/gun_detection.pt",
+        "device": "cpu",
+        "confidence_threshold": 0.4,
+        "gun_class_names": [
+            "0"
+        ],
+        "minimum_consecutive_frames": 3,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 5
+    },
+    "cycle_detection_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/yolov8n.pt",
+        "device": "cpu",
+        "class_name": "bicycle",
+        "confidence_threshold": 0.35,
+        "minimum_consecutive_frames": 3,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 5
     },
     "flame_monitor": {
         "enabled": false,
