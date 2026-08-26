@@ -52,7 +52,7 @@
     "bathroom_monitor": {
         "enabled": false,
         "model_path": "models/weights/yolov8n.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.3,
         "reference_frame_width": 639,
         "reference_frame_height": 370,
@@ -72,7 +72,7 @@
     "people_presence_monitor": {
         "enabled": false,
         "model_path": "models/weights/yolov8n.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.35,
         "night_start_hour": 18,
         "night_end_hour": 6,
@@ -82,7 +82,7 @@
     "gate_approach_monitor": {
         "enabled": false,
         "model_path": "models/weights/yolov8n.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.35,
         "gate_target": [
             0.5,
@@ -104,7 +104,7 @@
     "mask_detection_monitor": {
         "enabled": false,
         "model_path": "models/weights/mask_detection.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.25,
         "mask_class_names": [
             "Bermasker"
@@ -116,7 +116,7 @@
     "smoke_detection_monitor": {
         "enabled": false,
         "model_path": "models/weights/smoke_detection.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.3,
         "smoke_class_names": [
             "smoke"
@@ -128,7 +128,7 @@
     "gloves_detection_monitor": {
         "enabled": false,
         "model_path": "models/weights/gloves_detection.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.3,
         "gloves_class_names": [
             "Gloves"
@@ -140,7 +140,7 @@
     "gun_detection_monitor": {
         "enabled": false,
         "model_path": "models/weights/gun_detection.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "confidence_threshold": 0.4,
         "gun_class_names": [
             "0"
@@ -152,7 +152,7 @@
     "cycle_detection_monitor": {
         "enabled": false,
         "model_path": "models/weights/yolov8n.pt",
-        "device": "cpu",
+        "device": "cuda:0",
         "class_name": "bicycle",
         "confidence_threshold": 0.35,
         "minimum_consecutive_frames": 3,

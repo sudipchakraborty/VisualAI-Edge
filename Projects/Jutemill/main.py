@@ -80,7 +80,10 @@ def main() -> int:
     source_type = camera_config.get("source_type", "rtsp")
     source_value = str(camera_config.get("source_value", camera_config.get("rtsp_url", "")))
     camera_ref = {"camera": create_camera(source_type, source_value)}
-    playback_state = {"stopped": False}
+    # Keep startup independent of camera availability. The window is created
+    # first, then playback attempts the configured source from the Qt event
+    # loop so a failed source still leaves the selector available.
+    playback_state = {"stopped": True}
     ###########
     monitor_specs = {
         "bathroom_monitor": ("Bathroom Entry", monitor_config, lambda: BathroomEntryMonitor(monitor_config, REPOSITORY_DIR)),
@@ -319,8 +322,7 @@ def main() -> int:
                 media_publisher.publish(frame)
             return frame
 
-        available_usb_cameras = list_available_cameras()
-        camera_ref["camera"].open()
+        from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance() or QApplication(sys.argv)
@@ -385,13 +387,18 @@ def main() -> int:
             for key, (label, feature_config, _) in monitor_specs.items()
         }
 
+        def read_frame():
+            camera = camera_ref["camera"]
+            read_latest = getattr(camera, "read_latest", None)
+            return read_latest() if callable(read_latest) else camera.read()
+
         window = LiveViewWindow(
-            lambda: camera_ref["camera"].read(),
+            read_frame,
             process_frame,
             source_type=source_type,
             source_value=source_value,
             source_changer=change_camera_source,
-            usb_cameras=available_usb_cameras,
+            usb_cameras=[],
             usb_camera_provider=list_available_cameras,
             playback_controller=control_playback,
             saved_rtsp_url=str(camera_config.get("rtsp_url", "")),
@@ -404,7 +411,7 @@ def main() -> int:
             height=window_height,
         )
         window.show()
-        window.start()
+        QTimer.singleShot(0, window.start)
         app.exec()
     except (
         ConnectionError,

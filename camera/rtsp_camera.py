@@ -136,6 +136,19 @@ class RTSPCamera:
             # an entire 1920x1080 frame.
             return True, self._latest_frame
 
+    def read_latest(self) -> tuple[bool, Any]:
+        """Return an available new frame immediately without blocking the UI."""
+        if self._reader_thread is None or not self._reader_thread.is_alive():
+            return False, None
+        with self._frame_ready:
+            if (
+                self._frame_sequence == self._last_read_sequence
+                or self._latest_frame is None
+            ):
+                return False, None
+            self._last_read_sequence = self._frame_sequence
+            return True, self._latest_frame
+
     def _reader_loop(self) -> None:
         """Drain RTSP continuously so slow analysis cannot create video lag."""
         while not self._stop_event.is_set():
