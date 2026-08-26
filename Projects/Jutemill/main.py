@@ -15,6 +15,7 @@ load_dotenv(REPOSITORY_DIR / ".env")
 from camera import (  # noqa: E402
     LocalCamera,
     RTSPCamera,
+    StillImageCamera,
     VideoFileCamera,
     list_available_cameras,
 )
@@ -22,9 +23,11 @@ from Camera_Objects import (  # noqa: E402
     BathroomEntryMonitor,
     CycleDetectionMonitor,
     FlameMonitor,
+    ForkliftProximityMonitor,
     GateApproachMonitor,
     GlovesDetectionMonitor,
     GunDetectionMonitor,
+    HelmetDetectionMonitor,
     MaskDetectionMonitor,
     PeoplePresenceMonitor,
     SmokeDetectionMonitor,
@@ -61,8 +64,10 @@ def main() -> int:
     smoke_monitor_config = config.get("smoke_detection_monitor", {})
     gloves_monitor_config = config.get("gloves_detection_monitor", {})
     gun_monitor_config = config.get("gun_detection_monitor", {})
+    helmet_monitor_config = config.get("helmet_detection_monitor", {})
     cycle_monitor_config = config.get("cycle_detection_monitor", {})
     flame_config = config.get("flame_monitor", {})
+    forklift_config = config.get("forklift_proximity_monitor", {})
     alert_server_config = config.get("alert_server", {})
     video_sender_config = config.get("video_sender", {})
     media_publisher_config = config.get("media_publisher", {})
@@ -75,7 +80,9 @@ def main() -> int:
             return LocalCamera(int(source_value), width=camera_config.get("usb_width", 1280), height=camera_config.get("usb_height", 720), fps=camera_config.get("usb_fps", 30))
         if source_type == "video":
             return VideoFileCamera(source_value)
-        raise ValueError("Source type must be rtsp, usb, or video.")
+        if source_type == "image":
+            return StillImageCamera(source_value)
+        raise ValueError("Source type must be rtsp, usb, video, or image.")
 
     source_type = camera_config.get("source_type", "rtsp")
     source_value = str(camera_config.get("source_value", camera_config.get("rtsp_url", "")))
@@ -93,8 +100,10 @@ def main() -> int:
         "smoke_detection_monitor": ("Smoke", smoke_monitor_config, lambda: SmokeDetectionMonitor(smoke_monitor_config, REPOSITORY_DIR)),
         "gloves_detection_monitor": ("Protective Gloves", gloves_monitor_config, lambda: GlovesDetectionMonitor(gloves_monitor_config, REPOSITORY_DIR)),
         "gun_detection_monitor": ("Gun / Weapon", gun_monitor_config, lambda: GunDetectionMonitor(gun_monitor_config, REPOSITORY_DIR)),
+        "helmet_detection_monitor": ("Helmet Compliance", helmet_monitor_config, lambda: HelmetDetectionMonitor(helmet_monitor_config, REPOSITORY_DIR)),
         "cycle_detection_monitor": ("Cycle", cycle_monitor_config, lambda: CycleDetectionMonitor(cycle_monitor_config, REPOSITORY_DIR)),
         "flame_monitor": ("Flame", flame_config, lambda: FlameMonitor(flame_config)),
+        "forklift_proximity_monitor": ("Person in Front of Forklift", forklift_config, lambda: ForkliftProximityMonitor(forklift_config, REPOSITORY_DIR)),
     }
     monitor_instances = {
         key: factory() if feature_config.get("enabled", False) else None
@@ -189,6 +198,7 @@ def main() -> int:
 
         def process_frame(frame):
             flame_monitor = monitor_instances["flame_monitor"]
+            forklift_monitor = monitor_instances["forklift_proximity_monitor"]
             monitor = monitor_instances["bathroom_monitor"]
             people_monitor = monitor_instances["people_presence_monitor"]
             gate_approach_monitor = monitor_instances["gate_approach_monitor"]
@@ -196,10 +206,27 @@ def main() -> int:
             smoke_monitor = monitor_instances["smoke_detection_monitor"]
             gloves_monitor = monitor_instances["gloves_detection_monitor"]
             gun_monitor = monitor_instances["gun_detection_monitor"]
+            helmet_monitor = monitor_instances["helmet_detection_monitor"]
             cycle_monitor = monitor_instances["cycle_detection_monitor"]
 
             if flame_monitor is not None:
                 frame = flame_monitor.process(frame)
+
+            if forklift_monitor is not None:
+                frame = forklift_monitor.process(frame)
+                forklift_event = forklift_monitor.pop_alert()
+                if forklift_event is not None:
+                    forklift_alert = alert_object.build(
+                        event_type="person_in_front_of_forklift",
+                        status="WARNING",
+                        confidence=forklift_event["maximum_confidence"],
+                        captured_data=forklift_event,
+                        comments="A person was detected inside the forklift front danger area.",
+                    )
+                    window.add_alert(forklift_alert)
+                    alert_sender.send(forklift_alert)
+                    if mqtt_publisher is not None:
+                        mqtt_publisher.send(forklift_alert)
 
             if monitor is not None:
                 frame = monitor.process(frame)
@@ -300,6 +327,22 @@ def main() -> int:
                     if mqtt_publisher is not None:
                         mqtt_publisher.send(gun_alert)
 
+            if helmet_monitor is not None:
+                frame = helmet_monitor.process(frame)
+                helmet_event = helmet_monitor.pop_alert()
+                if helmet_event is not None:
+                    helmet_alert = alert_object.build(
+                        event_type="person_without_helmet",
+                        status="WARNING",
+                        confidence=helmet_event["maximum_confidence"],
+                        captured_data=helmet_event,
+                        comments="A person without a safety helmet was detected in the focus area.",
+                    )
+                    window.add_alert(helmet_alert)
+                    alert_sender.send(helmet_alert)
+                    if mqtt_publisher is not None:
+                        mqtt_publisher.send(helmet_alert)
+
             if cycle_monitor is not None:
                 frame = cycle_monitor.process(frame)
                 cycle_event = cycle_monitor.pop_alert()
@@ -349,6 +392,8 @@ def main() -> int:
                 camera_config["usb_index"] = int(next_value)
             elif next_type == "video":
                 camera_config["video_file"] = next_value
+            elif next_type == "image":
+                camera_config["image_file"] = next_value
             save_config()
             return None
 
@@ -403,6 +448,7 @@ def main() -> int:
             playback_controller=control_playback,
             saved_rtsp_url=str(camera_config.get("rtsp_url", "")),
             saved_file_path=str(camera_config.get("video_file", "")),
+            saved_image_path=str(camera_config.get("image_file", "")),
             saved_usb_index=str(camera_config.get("usb_index", 0)),
             detection_features=detection_features,
             feature_changer=change_detection_feature,

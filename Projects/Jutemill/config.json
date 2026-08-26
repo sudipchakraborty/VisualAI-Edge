@@ -1,16 +1,19 @@
 {
     "camera": {
-        "source_type": "rtsp",
-        "source_value": "rtsp://admin:ZAMOUF@192.168.0.137:554/Streaming/Channels/102",
+        "source_type": "video",
+        "source_value": "C:\\Users\\sudip\\OneDrive\\SukalyanAI\\DEMO TO JUTEMILL\\Video\\No Helmet.mp4",
         "rtsp_url": "rtsp://admin:ZAMOUF@192.168.0.137:554/Streaming/Channels/102",
         "transport": "udp",
         "buffer_size": 1,
         "reconnect_delay_seconds": 2.0,
         "read_timeout_seconds": 2.0,
         "hardware_acceleration": true,
-        "window_name": "Jutemill RTSP Test",
+        "window_name": "Visual AI",
         "window_width": 640,
-        "window_height": 360
+        "window_height": 360,
+        "usb_index": 1,
+        "image_file": "C:\\Users\\sudip\\OneDrive\\SukalyanAI\\DEMO TO JUTEMILL\\Still Image\\Helmet.png",
+        "video_file": "C:\\Users\\sudip\\OneDrive\\SukalyanAI\\DEMO TO JUTEMILL\\Video\\No Helmet.mp4"
     },
     "alert_server": {
         "enabled": false,
@@ -148,6 +151,38 @@
         "minimum_consecutive_frames": 3,
         "alert_cooldown_seconds": 10,
         "absence_frames_to_reset": 5
+    },
+    "helmet_detection_monitor": {
+        "enabled": true,
+        "model_path": "models/weights/helmet_detection.pt",
+        "device": "cuda:0",
+        "confidence_threshold": 0.2,
+        "image_size": 960,
+        "no_helmet_class_names": [
+            "no-hardhat"
+        ],
+        "focus_region": [
+            0.1,
+            0.1,
+            0.9,
+            0.95
+        ],
+        "minimum_consecutive_frames": 3,
+        "alert_cooldown_seconds": 15,
+        "absence_frames_to_reset": 8
+    },
+    "forklift_proximity_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/forklift_detection.pt",
+        "device": "cuda:0",
+        "confidence_threshold": 0.3,
+        "image_size": 640,
+        "front_direction": "both",
+        "front_distance_scale": 1.0,
+        "vertical_margin_scale": 0.2,
+        "minimum_consecutive_frames": 3,
+        "alert_cooldown_seconds": 10,
+        "absence_frames_to_reset": 8
     },
     "cycle_detection_monitor": {
         "enabled": false,

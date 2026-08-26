@@ -3,11 +3,12 @@ from __future__ import annotations
 import csv
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 import cv2
-from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSplitter, QStatusBar, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 FrameProvider = Callable[[], tuple[bool, Any]]
 FrameProcessor = Callable[[Any], Any]
@@ -25,7 +26,7 @@ class LiveViewWindow(QMainWindow):
     """Display an OpenCV feed, source controls, and newest-first edge alerts."""
     _alert_requested = Signal(object)
     _processing_error = Signal(str)
-    def __init__(self, frame_provider: FrameProvider, frame_processor: FrameProcessor, *, source_type: str, source_value: str, source_changer: SourceChanger, usb_cameras: list[tuple[str, int]] | None = None, usb_camera_provider: UsbCameraProvider | None = None, playback_controller: PlaybackController | None = None, saved_rtsp_url: str = "", saved_file_path: str = "", saved_usb_index: str = "0", detection_features: dict[str, tuple[str, bool]] | None = None, feature_changer: FeatureChanger | None = None, title: str = "VisualAI Edge", width: int = 1200, height: int = 760, refresh_interval_ms: int = 1) -> None:
+    def __init__(self, frame_provider: FrameProvider, frame_processor: FrameProcessor, *, source_type: str, source_value: str, source_changer: SourceChanger, usb_cameras: list[tuple[str, int]] | None = None, usb_camera_provider: UsbCameraProvider | None = None, playback_controller: PlaybackController | None = None, saved_rtsp_url: str = "", saved_file_path: str = "", saved_image_path: str = "", saved_usb_index: str = "0", detection_features: dict[str, tuple[str, bool]] | None = None, feature_changer: FeatureChanger | None = None, title: str = "VisualAI Edge", width: int = 1200, height: int = 760, refresh_interval_ms: int = 1) -> None:
         super().__init__()
         self._frame_provider, self._frame_processor, self._source_changer = frame_provider, frame_processor, source_changer
         self._feature_changer = feature_changer
@@ -37,6 +38,12 @@ class LiveViewWindow(QMainWindow):
         self._playback_controller = playback_controller
         self._active_source_type = source_type
         self._active_source_value = source_value
+        self._image_zoom = 1.0
+        self._image_pan = QPoint(0, 0)
+        self._image_dragging = False
+        self._image_drag_position = QPoint(0, 0)
+        self._video_click_pending = False
+        self._current_display_pixmap: QPixmap | None = None
         self._processing_enabled = threading.Event()
         self._processing_shutdown = threading.Event()
         self._frame_lock = threading.Lock()
@@ -44,14 +51,17 @@ class LiveViewWindow(QMainWindow):
         self._processed_sequence = 0
         self._displayed_sequence = 0
         self._alert_requested.connect(self._append_alert)
-        self.setWindowTitle(title); self.resize(max(1100, width), max(620, height))
-        self.setStyleSheet("QMainWindow{background:#eef2f6}QFrame#sidebar{background:#10243b}QLabel#brand{color:white;font-size:20px;font-weight:700}QLabel#subtle{color:#a9bbce;font-size:11px}QLabel#section{color:#dce8f5;font-weight:700}QLabel{color:#263648}QGroupBox{color:#dce8f5;border:1px solid #385069;border-radius:6px;margin-top:9px;padding-top:9px;font-weight:700}QGroupBox::title{subcontrol-origin:margin;left:10px;padding:0 4px}QCheckBox,QRadioButton{color:#dce8f5;font-weight:400;padding:3px}QLineEdit,QComboBox{background:white;color:#1e293b;border:1px solid #b9c8d6;border-radius:5px;padding:7px}QComboBox QAbstractItemView{background:white;color:#1e293b;selection-background-color:#1267a8;selection-color:white;border:1px solid #b9c8d6}QPushButton{background:#1267a8;color:white;border:0;border-radius:5px;padding:9px 12px;font-weight:700}QPushButton:hover{background:#0d5790}QTableWidget{background:#fff;color:#1e293b;alternate-background-color:#f5f8fb;border:1px solid #d5dee7;gridline-color:#e2e8ef;selection-background-color:#1267a8;selection-color:white}QTableWidget::item{color:#1e293b;background:transparent}QTableWidget::item:selected{color:white;background:#1267a8}QHeaderView::section{background:#e8eef4;color:#34495e;border:0;padding:7px;font-weight:700}")
-        sidebar = QFrame(objectName="sidebar"); sidebar.setFixedWidth(450); side = QVBoxLayout(sidebar); side.setContentsMargins(22,24,22,20); side.setSpacing(12)
-        side.addWidget(QLabel("VISUALAI EDGE", objectName="brand")); side.addWidget(QLabel("JUTEMILL / LIVE OPERATIONS", objectName="subtle")); side.addSpacing(12)
+        self.setWindowTitle(title); self.resize(max(1300, width), max(620, height))
+        self.setStyleSheet("QMainWindow{background:#eef2f6}QFrame#sidebar,QFrame#featureSidebar{background:#10243b}QLabel#brand{color:white;font-size:20px;font-weight:700}QLabel#subtle{color:#a9bbce;font-size:11px}QLabel#section{color:#dce8f5;font-weight:700}QLabel{color:#263648}QGroupBox{color:#dce8f5;border:1px solid #385069;border-radius:6px;margin-top:9px;padding-top:9px;font-weight:700}QGroupBox::title{subcontrol-origin:margin;left:10px;padding:0 4px}QCheckBox,QRadioButton{color:#dce8f5;font-weight:400;padding:3px}QLineEdit,QComboBox{background:white;color:#1e293b;border:1px solid #b9c8d6;border-radius:5px;padding:7px}QComboBox QAbstractItemView{background:white;color:#1e293b;selection-background-color:#1267a8;selection-color:white;border:1px solid #b9c8d6}QPushButton{background:#1267a8;color:white;border:0;border-radius:5px;padding:9px 12px;font-weight:700}QPushButton:hover{background:#0d5790}QFrame#sidebar QPushButton{padding:6px 8px;font-size:11px}QFrame#sidebar QLineEdit,QFrame#sidebar QComboBox{padding:5px;font-size:11px}QFrame#sidebar QRadioButton{padding:2px;font-size:11px}QTabWidget#sideTabs::pane{border:1px solid #385069;border-radius:5px;background:#10243b;top:-1px}QTabWidget#sideTabs QTabBar::tab{background:#1b3a57;color:#b9cadb;padding:8px 13px;font-weight:700}QTabWidget#sideTabs QTabBar::tab:selected{background:#1267a8;color:white}QTableWidget{background:#fff;color:#1e293b;alternate-background-color:#f5f8fb;border:1px solid #d5dee7;gridline-color:#e2e8ef;selection-background-color:#1267a8;selection-color:white}QTableWidget::item{color:#1e293b;background:transparent}QTableWidget::item:selected{color:white;background:#1267a8}QHeaderView::section{background:#e8eef4;color:#34495e;border:0;padding:7px;font-weight:700}")
+        sidebar = QFrame(objectName="sidebar"); sidebar.setFixedWidth(340); side = QVBoxLayout(sidebar); side.setContentsMargins(12,18,12,16); side.setSpacing(8)
+        side_tabs = QTabWidget(objectName="sideTabs")
+        source_page = QFrame(); source_page.setObjectName("sourcePage"); source_page.setStyleSheet("QFrame#sourcePage{background:#10243b}"); source_side = QVBoxLayout(source_page); source_side.setContentsMargins(8,8,8,8); source_side.setSpacing(8)
+        feature_page = QFrame(); feature_page.setObjectName("featurePage"); feature_page.setStyleSheet("QFrame#featurePage{background:#10243b}QFrame#featurePage QCheckBox{color:#f3f6fa;background:transparent;font-size:12px}"); feature_side = QVBoxLayout(feature_page); feature_side.setContentsMargins(8,8,8,8); feature_side.setSpacing(8)
+        side_tabs.addTab(source_page, "Sources"); side_tabs.addTab(feature_page, "AI Detection"); side.addWidget(side_tabs, 1)
         source_group = QGroupBox("CAMERA SOURCE"); source_layout = QVBoxLayout(source_group)
         self._source_buttons = QButtonGroup(self); self._source_buttons.setExclusive(True)
-        self._usb_radio = QRadioButton("USB"); self._rtsp_radio = QRadioButton("RTSP Camera"); self._file_radio = QRadioButton("File")
-        for button, value in ((self._usb_radio, "usb"), (self._rtsp_radio, "rtsp"), (self._file_radio, "video")):
+        self._usb_radio = QRadioButton("USB"); self._rtsp_radio = QRadioButton("RTSP Camera"); self._file_radio = QRadioButton("File"); self._image_radio = QRadioButton("Image")
+        for button, value in ((self._usb_radio, "usb"), (self._rtsp_radio, "rtsp"), (self._file_radio, "video"), (self._image_radio, "image")):
             self._source_buttons.addButton(button); button.setProperty("source_type", value); button.toggled.connect(self._update_source_controls); button.clicked.connect(self._source_radio_selected)
         self._usb_list = QComboBox()
         self._usb_list.activated.connect(lambda _index: self._apply_source())
@@ -60,35 +70,65 @@ class LiveViewWindow(QMainWindow):
         self._rtsp_url = QLineEdit(source_value if source_type == "rtsp" else saved_rtsp_url); self._rtsp_url.setPlaceholderText("rtsp://user:password@camera/stream")
         self._rtsp_url.editingFinished.connect(self._apply_source)
         rtsp_row = QHBoxLayout(); rtsp_row.addWidget(self._rtsp_radio); rtsp_row.addWidget(self._rtsp_url, 1); source_layout.addLayout(rtsp_row)
-        side.addWidget(source_group)
+        source_side.addWidget(source_group)
+
+        image_group = QGroupBox("IMAGE SOURCE"); image_layout = QVBoxLayout(image_group)
+        self._image_path = QLineEdit(source_value if source_type == "image" else saved_image_path); self._image_path.setPlaceholderText("Still image file"); self._image_path.setReadOnly(True)
+        self._browse_image_button = QPushButton("Browse"); self._browse_image_button.clicked.connect(self._browse_image)
+        image_row = QHBoxLayout(); image_row.addWidget(self._image_radio); image_row.addWidget(self._image_path, 1); image_row.addWidget(self._browse_image_button); image_layout.addLayout(image_row)
+        image_navigation = QHBoxLayout()
+        self._previous_image_button = QPushButton("Previous"); self._previous_image_button.clicked.connect(lambda: self._navigate_folder_source("image", -1))
+        self._next_image_button = QPushButton("Next"); self._next_image_button.clicked.connect(lambda: self._navigate_folder_source("image", 1))
+        image_navigation.addWidget(self._previous_image_button, 1); image_navigation.addSpacing(8); image_navigation.addWidget(self._next_image_button, 1); image_layout.addLayout(image_navigation)
+        source_side.addWidget(image_group)
 
         file_group = QGroupBox("FILE SOURCE"); file_layout = QVBoxLayout(file_group)
         self._file_path = QLineEdit(source_value if source_type == "video" else saved_file_path); self._file_path.setPlaceholderText("Recorded video file"); self._file_path.setReadOnly(True)
         self._browse_button = QPushButton("Browse"); self._browse_button.clicked.connect(self._browse_video)
         file_row = QHBoxLayout(); file_row.addWidget(self._file_radio); file_row.addWidget(self._file_path, 1); file_row.addWidget(self._browse_button); file_layout.addLayout(file_row)
+        video_navigation = QHBoxLayout()
+        self._previous_video_button = QPushButton("Previous"); self._previous_video_button.clicked.connect(lambda: self._navigate_folder_source("video", -1))
+        self._next_video_button = QPushButton("Next"); self._next_video_button.clicked.connect(lambda: self._navigate_folder_source("video", 1))
+        video_navigation.addWidget(self._previous_video_button, 1); video_navigation.addSpacing(8); video_navigation.addWidget(self._next_video_button, 1); file_layout.addLayout(video_navigation)
         self._populate_usb_cameras(usb_cameras or [], source_value if source_type == "usb" else saved_usb_index)
-        {"usb": self._usb_radio, "rtsp": self._rtsp_radio, "video": self._file_radio}.get(source_type, self._rtsp_radio).setChecked(True)
+        {"usb": self._usb_radio, "rtsp": self._rtsp_radio, "video": self._file_radio, "image": self._image_radio}.get(source_type, self._rtsp_radio).setChecked(True)
         playback_buttons = QHBoxLayout()
         self._play_button = QPushButton("Play"); self._play_button.clicked.connect(self._play)
         self._pause_button = QPushButton("Pause"); self._pause_button.clicked.connect(self._pause)
         self._stop_button = QPushButton("Stop"); self._stop_button.clicked.connect(self._stop_playback)
-        playback_buttons.addWidget(self._play_button); playback_buttons.addWidget(self._pause_button); playback_buttons.addWidget(self._stop_button); file_layout.addLayout(playback_buttons)
-        side.addWidget(file_group)
-        self._source_status = QLabel("Ready", objectName="subtle"); self._source_status.setWordWrap(True); side.addWidget(self._source_status)
+        playback_buttons.addWidget(self._play_button, 1); playback_buttons.addSpacing(8); playback_buttons.addWidget(self._pause_button, 1); playback_buttons.addSpacing(8); playback_buttons.addWidget(self._stop_button, 1); file_layout.addLayout(playback_buttons)
+        source_side.addWidget(file_group)
+        self._source_status = QLabel("Ready", objectName="subtle"); self._source_status.setWordWrap(True); source_side.addWidget(self._source_status); source_side.addStretch(1)
         self._feature_checks: dict[str, QCheckBox] = {}
         feature_group = QGroupBox("AI DETECTION FEATURES"); feature_layout = QVBoxLayout(feature_group)
+        feature_options = QFrame()
+        feature_options.setObjectName("featureOptions")
+        feature_options.setStyleSheet("QFrame#featureOptions{background:#10243b}")
+        feature_options_layout = QVBoxLayout(feature_options)
+        feature_options_layout.setContentsMargins(0, 0, 0, 0)
         for feature_key, (feature_label, enabled) in (detection_features or {}).items():
             checkbox = QCheckBox(feature_label); checkbox.setChecked(enabled)
+            checkbox.setStyleSheet("QCheckBox{color:#f3f6fa;background:transparent;font-size:12px}")
             checkbox.toggled.connect(lambda checked, key=feature_key: self._toggle_feature(key, checked))
-            self._feature_checks[feature_key] = checkbox; feature_layout.addWidget(checkbox)
+            self._feature_checks[feature_key] = checkbox; feature_options_layout.addWidget(checkbox)
+        feature_options_layout.addStretch(1)
+        feature_scroll = QScrollArea()
+        feature_scroll.setObjectName("featureScroll")
+        feature_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        feature_scroll.setWidgetResizable(True)
+        feature_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        feature_scroll.setMinimumHeight(90)
+        feature_scroll.setStyleSheet("QScrollArea#featureScroll{background:#10243b;border:0}")
+        feature_scroll.setWidget(feature_options)
+        feature_layout.addWidget(feature_scroll, 1)
         feature_buttons = QHBoxLayout()
         enable_all_button = QPushButton("Enable all"); enable_all_button.clicked.connect(lambda: self._set_all_features(True))
         disable_all_button = QPushButton("Disable all"); disable_all_button.clicked.connect(lambda: self._set_all_features(False))
         feature_buttons.addWidget(enable_all_button); feature_buttons.addWidget(disable_all_button); feature_layout.addLayout(feature_buttons)
-        side.addWidget(feature_group)
-        self._feature_status = QLabel("Checked features are active.", objectName="subtle"); self._feature_status.setWordWrap(True); side.addWidget(self._feature_status)
-        side.addStretch(1); side.addWidget(QLabel("LIVE EDGE CONSOLE", objectName="subtle"))
+        feature_side.addWidget(feature_group, 1)
+        self._feature_status = QLabel("Checked features are active.", objectName="subtle"); self._feature_status.setWordWrap(True); feature_side.addWidget(self._feature_status)
         self._view = QLabel("Waiting for camera frames…"); self._view.setAlignment(Qt.AlignmentFlag.AlignCenter); self._view.setStyleSheet("background:#101820;color:#d7dde8;font-size:16px;")
+        self._view.installEventFilter(self)
         self._event_log = QTableWidget(0,5); self._event_log.setHorizontalHeaderLabels(["Time","Event","Status","Confidence","Details"]); self._event_log.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self._event_log.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows); self._event_log.setAlternatingRowColors(True); self._event_log.verticalHeader().setVisible(False)
         header = self._event_log.horizontalHeader(); header.setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
         for column in range(4): header.setSectionResizeMode(column,QHeaderView.ResizeMode.ResizeToContents)
@@ -99,8 +139,22 @@ class LiveViewWindow(QMainWindow):
         export_log_button = QPushButton("Export log"); export_log_button.clicked.connect(self._export_log)
         log_actions.addWidget(clear_log_button); log_actions.addWidget(export_log_button); log_layout.addLayout(log_actions); log_layout.addWidget(self._event_log)
         right = QSplitter(Qt.Orientation.Vertical); right.addWidget(self._view); right.addWidget(log_panel); right.setStretchFactor(0,3); right.setStretchFactor(1,2); right.setSizes([max(300,height-300),280])
-        sidebar_scroll = QScrollArea(); sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame); sidebar_scroll.setWidgetResizable(True); sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); sidebar_scroll.setFixedWidth(470); sidebar_scroll.setStyleSheet("QScrollArea{background:#10243b;border:0}"); sidebar_scroll.setWidget(sidebar)
-        root = QSplitter(Qt.Orientation.Horizontal); root.setHandleWidth(0); root.addWidget(sidebar_scroll); root.addWidget(right); root.setStretchFactor(1,1); self.setCentralWidget(root)
+        root = QFrame(); root_layout = QHBoxLayout(root); root_layout.setContentsMargins(0, 0, 0, 0); root_layout.setSpacing(0)
+        root_layout.addWidget(sidebar); root_layout.addWidget(right, 1); self.setCentralWidget(root)
+        for button in self.findChildren(QPushButton):
+            button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        for button in (
+            self._previous_image_button,
+            self._next_image_button,
+            self._previous_video_button,
+            self._next_video_button,
+            self._play_button,
+            self._pause_button,
+            self._stop_button,
+            enable_all_button,
+            disable_all_button,
+        ):
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._status = QStatusBar(); self.setStatusBar(self._status); self._status.showMessage("Connecting to camera…")
         self._processing_error.connect(lambda error: self._status.showMessage(f"Processing error: {error}"))
         self._timer = QTimer(self); self._timer.setInterval(max(16,refresh_interval_ms)); self._timer.timeout.connect(self._update_frame)
@@ -120,20 +174,120 @@ class LiveViewWindow(QMainWindow):
         application = QApplication.instance()
         if application is not None:
             application.quit()
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            watched is self._view
+            and event.type() == QEvent.Type.Wheel
+            and self._active_source_type in {"image", "video"}
+        ):
+            delta = event.angleDelta().y()
+            if delta:
+                factor = 1.15 if delta > 0 else 1 / 1.15
+                self._image_zoom = min(5.0, max(0.5, self._image_zoom * factor))
+                if self._image_zoom <= 1.0:
+                    self._image_pan = QPoint(0, 0)
+                self._render_display_pixmap()
+                self._status.showMessage(f"View zoom: {self._image_zoom:.2f}x")
+            event.accept()
+            return True
+        if watched is self._view and self._active_source_type in {"image", "video"}:
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton and self._image_zoom > 1.0 and self._active_source_type == "image":
+                self._image_dragging = True
+                self._image_drag_position = event.position().toPoint()
+                self._view.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton and self._active_source_type == "video":
+                self._video_click_pending = True
+                self._image_dragging = self._image_zoom > 1.0
+                self._image_drag_position = event.position().toPoint()
+                if self._image_dragging:
+                    self._view.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.MouseMove and self._video_click_pending:
+                if (event.position().toPoint() - self._image_drag_position).manhattanLength() > 5:
+                    self._video_click_pending = False
+            if event.type() == QEvent.Type.MouseMove and self._image_dragging:
+                position = event.position().toPoint()
+                self._image_pan += position - self._image_drag_position
+                self._image_drag_position = position
+                self._render_display_pixmap()
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.MouseButtonRelease and self._video_click_pending:
+                self._video_click_pending = False
+                self._image_dragging = False
+                self._view.setCursor(
+                    Qt.CursorShape.OpenHandCursor if self._image_zoom > 1.0 else Qt.CursorShape.ArrowCursor
+                )
+                if self._processing_enabled.is_set():
+                    self._pause()
+                else:
+                    self._play()
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.MouseButtonRelease and self._image_dragging:
+                self._image_dragging = False
+                self._view.setCursor(Qt.CursorShape.OpenHandCursor)
+                event.accept()
+                return True
+        return super().eventFilter(watched, event)
     def _browse_video(self) -> None:
         path,_=QFileDialog.getOpenFileName(self,"Select recorded video",filter="Video files (*.mp4 *.avi *.mkv *.mov);;All files (*)")
         if path:
             self._file_radio.setChecked(True)
             self._file_path.setText(path)
             self._apply_source()
+    def _browse_image(self) -> None:
+        path,_=QFileDialog.getOpenFileName(self,"Select still image",filter="Image files (*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff);;All files (*)")
+        if path:
+            self._image_radio.setChecked(True)
+            self._image_path.setText(path)
+            self._apply_source()
+    def _navigate_folder_source(self, source_type: str, direction: int) -> None:
+        if source_type == "image":
+            path_field = self._image_path
+            radio = self._image_radio
+            extensions = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+        else:
+            path_field = self._file_path
+            radio = self._file_radio
+            extensions = {".mp4", ".avi", ".mkv", ".mov", ".m4v", ".webm"}
+        current = Path(path_field.text().strip()).expanduser()
+        if not current.is_file():
+            self._source_status.setText(f"Select a valid {source_type} file first.")
+            return
+        siblings = sorted(
+            (
+                candidate
+                for candidate in current.parent.iterdir()
+                if candidate.is_file() and candidate.suffix.casefold() in extensions
+            ),
+            key=lambda candidate: candidate.name.casefold(),
+        )
+        if not siblings:
+            self._source_status.setText(f"No supported {source_type} files found in {current.parent}.")
+            return
+        current_resolved = current.resolve()
+        current_index = next(
+            (index for index, candidate in enumerate(siblings) if candidate.resolve() == current_resolved),
+            0,
+        )
+        selected = siblings[(current_index + direction) % len(siblings)]
+        radio.setChecked(True)
+        path_field.setText(str(selected))
+        self._apply_source()
     def _apply_source(self) -> None:
         source_type = self._selected_source_type()
         if source_type == "usb":
             source_value = str(self._usb_list.currentData()) if self._usb_list.currentData() is not None else ""
         elif source_type == "rtsp":
             source_value = self._rtsp_url.text().strip()
-        else:
+        elif source_type == "video":
             source_value = self._file_path.text().strip()
+        else:
+            source_value = self._image_path.text().strip()
         if not source_value:
             self._source_status.setText(f"Select a valid {source_type} source.")
             return
@@ -147,6 +301,10 @@ class LiveViewWindow(QMainWindow):
         if error is None:
             self._active_source_type = source_type
             self._active_source_value = source_value
+            self._image_zoom = 1.0
+            self._image_pan = QPoint(0, 0)
+            self._image_dragging = False
+            self._video_click_pending = False
             self._play()
     def _selected_source_type(self) -> str:
         checked = self._source_buttons.checkedButton()
@@ -159,6 +317,9 @@ class LiveViewWindow(QMainWindow):
         self._usb_list.setEnabled(source_type == "usb"); self._refresh_usb_button.setEnabled(source_type == "usb")
         self._rtsp_url.setEnabled(source_type == "rtsp")
         self._file_path.setEnabled(source_type == "video"); self._browse_button.setEnabled(source_type == "video")
+        self._previous_video_button.setEnabled(source_type == "video"); self._next_video_button.setEnabled(source_type == "video")
+        self._image_path.setEnabled(source_type == "image"); self._browse_image_button.setEnabled(source_type == "image")
+        self._previous_image_button.setEnabled(source_type == "image"); self._next_image_button.setEnabled(source_type == "image")
         if (
             source_type == "usb"
             and self._usb_camera_provider is not None
@@ -299,12 +460,46 @@ class LiveViewWindow(QMainWindow):
                 frame = self._frame_processor(frame)
                 if frame is None:
                     continue
+                if not self._processing_enabled.is_set():
+                    continue
                 with self._frame_lock:
                     self._latest_processed_frame = frame
                     self._processed_sequence += 1
             except Exception as error:
                 self._processing_error.emit(str(error))
                 self._processing_shutdown.wait(0.05)
+
+    def _render_display_pixmap(self) -> None:
+        if self._current_display_pixmap is None:
+            return
+        view_size = self._view.size()
+        target_width = max(1, int(view_size.width() * self._image_zoom))
+        target_height = max(1, int(view_size.height() * self._image_zoom))
+        scaled = self._current_display_pixmap.scaled(
+            target_width,
+            target_height,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        if self._image_zoom > 1.0:
+            crop_width = min(view_size.width(), scaled.width())
+            crop_height = min(view_size.height(), scaled.height())
+            overflow_x = max(0, scaled.width() - crop_width)
+            overflow_y = max(0, scaled.height() - crop_height)
+            pan_x = max(-overflow_x // 2, min(overflow_x // 2, self._image_pan.x()))
+            pan_y = max(-overflow_y // 2, min(overflow_y // 2, self._image_pan.y()))
+            self._image_pan = QPoint(pan_x, pan_y)
+            scaled = scaled.copy(
+                overflow_x // 2 - pan_x,
+                overflow_y // 2 - pan_y,
+                crop_width,
+                crop_height,
+            )
+            self._view.setCursor(Qt.CursorShape.OpenHandCursor if not self._image_dragging else Qt.CursorShape.ClosedHandCursor)
+        else:
+            self._image_pan = QPoint(0, 0)
+            self._view.unsetCursor()
+        self._view.setPixmap(scaled)
 
     def _update_frame(self) -> None:
         try:
@@ -315,5 +510,5 @@ class LiveViewWindow(QMainWindow):
                 self._displayed_sequence = self._processed_sequence
             if frame is None:
                 return
-            rgb=cv2.cvtColor(frame,cv2.COLOR_BGR2RGB); height,width,channels=rgb.shape; pixmap=QPixmap.fromImage(QImage(rgb.data,width,height,channels*width,QImage.Format.Format_RGB888)); self._view.setPixmap(pixmap.scaled(self._view.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)); self._status.showMessage("Live")
+            rgb=cv2.cvtColor(frame,cv2.COLOR_BGR2RGB); height,width,channels=rgb.shape; self._current_display_pixmap=QPixmap.fromImage(QImage(rgb.data,width,height,channels*width,QImage.Format.Format_RGB888).copy()); self._render_display_pixmap(); self._status.showMessage("Live")
         except Exception as error: self._status.showMessage(f"Live-view error: {error}")
