@@ -5,6 +5,7 @@ from .flame import FlameMonitor
 from .forklift_proximity import ForkliftProximityMonitor
 from .people_presence import PeoplePresenceMonitor
 from .mask_detection import MaskDetectionMonitor
+from .ppe_detection import PPEComplianceMonitor
 from .smoke_detection import SmokeDetectionMonitor
 from .gloves_detection import GlovesDetectionMonitor
 from .gun_detection import GunDetectionMonitor
@@ -22,6 +23,7 @@ __all__ = [
     "HelmetDetectionMonitor",
     "GateApproachMonitor",
     "MaskDetectionMonitor",
+    "PPEComplianceMonitor",
     "PeoplePresenceMonitor",
     "SmokeDetectionMonitor",
 ]

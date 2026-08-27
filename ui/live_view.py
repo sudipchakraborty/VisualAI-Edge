@@ -8,7 +8,9 @@ from typing import Any
 import cv2
 from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout
+
+from modules.email import EmailWidget
 
 FrameProvider = Callable[[], tuple[bool, Any]]
 FrameProcessor = Callable[[Any], Any]
@@ -16,6 +18,8 @@ SourceChanger = Callable[[str, str], str | None]
 FeatureChanger = Callable[[str, bool], str | None]
 PlaybackController = Callable[[str], str | None]
 UsbCameraProvider = Callable[[], list[tuple[str, int]]]
+AlertPreferencesChanger = Callable[[dict[str, Any]], str | None]
+EvidenceLoader = Callable[[dict[str, Any]], bytes]
 
 
 class _UsbScanSignals(QObject):
@@ -26,10 +30,14 @@ class LiveViewWindow(QMainWindow):
     """Display an OpenCV feed, source controls, and newest-first edge alerts."""
     _alert_requested = Signal(object)
     _processing_error = Signal(str)
-    def __init__(self, frame_provider: FrameProvider, frame_processor: FrameProcessor, *, source_type: str, source_value: str, source_changer: SourceChanger, usb_cameras: list[tuple[str, int]] | None = None, usb_camera_provider: UsbCameraProvider | None = None, playback_controller: PlaybackController | None = None, saved_rtsp_url: str = "", saved_file_path: str = "", saved_image_path: str = "", saved_usb_index: str = "0", detection_features: dict[str, tuple[str, bool]] | None = None, feature_changer: FeatureChanger | None = None, title: str = "VisualAI Edge", width: int = 1200, height: int = 760, refresh_interval_ms: int = 1) -> None:
+    _evidence_loaded = Signal(object, str)
+    _evidence_failed = Signal(str)
+    def __init__(self, frame_provider: FrameProvider, frame_processor: FrameProcessor, *, source_type: str, source_value: str, source_changer: SourceChanger, usb_cameras: list[tuple[str, int]] | None = None, usb_camera_provider: UsbCameraProvider | None = None, playback_controller: PlaybackController | None = None, saved_rtsp_url: str = "", saved_file_path: str = "", saved_image_path: str = "", saved_usb_index: str = "0", detection_features: dict[str, tuple[str, bool]] | None = None, feature_changer: FeatureChanger | None = None, alert_preferences: dict[str, Any] | None = None, alert_preferences_changer: AlertPreferencesChanger | None = None, email_config_path: str | Path | None = None, evidence_loader: EvidenceLoader | None = None, title: str = "VisualAI Edge", width: int = 1200, height: int = 760, refresh_interval_ms: int = 1) -> None:
         super().__init__()
         self._frame_provider, self._frame_processor, self._source_changer = frame_provider, frame_processor, source_changer
         self._feature_changer = feature_changer
+        self._alert_preferences_changer = alert_preferences_changer
+        self._evidence_loader = evidence_loader
         self._usb_camera_provider = usb_camera_provider
         self._usb_scan_in_progress = False
         self._usb_scan_signals = _UsbScanSignals(self)
@@ -57,7 +65,65 @@ class LiveViewWindow(QMainWindow):
         side_tabs = QTabWidget(objectName="sideTabs")
         source_page = QFrame(); source_page.setObjectName("sourcePage"); source_page.setStyleSheet("QFrame#sourcePage{background:#10243b}"); source_side = QVBoxLayout(source_page); source_side.setContentsMargins(8,8,8,8); source_side.setSpacing(8)
         feature_page = QFrame(); feature_page.setObjectName("featurePage"); feature_page.setStyleSheet("QFrame#featurePage{background:#10243b}QFrame#featurePage QCheckBox{color:#f3f6fa;background:transparent;font-size:12px}"); feature_side = QVBoxLayout(feature_page); feature_side.setContentsMargins(8,8,8,8); feature_side.setSpacing(8)
-        side_tabs.addTab(source_page, "Sources"); side_tabs.addTab(feature_page, "AI Detection"); side.addWidget(side_tabs, 1)
+        alerts_page = QFrame(); alerts_page.setObjectName("alertsPage"); alerts_page.setStyleSheet("QFrame#alertsPage{background:#10243b}"); alerts_side = QVBoxLayout(alerts_page); alerts_side.setContentsMargins(8,8,8,8); alerts_side.setSpacing(8)
+        side_tabs.addTab(source_page, "Sources"); side_tabs.addTab(feature_page, "AI Detection"); side_tabs.addTab(alerts_page, "Alerts"); side.addWidget(side_tabs, 1)
+
+        preferences = alert_preferences or {}
+        email_preferences = preferences.get("email", {})
+        self._saved_alert_preferences = {
+            "email": {
+                "enabled": bool(email_preferences.get("enabled", False)),
+                "recipients": str(email_preferences.get("recipients", "")),
+            },
+            "whatsapp": {
+                "enabled": bool(preferences.get("whatsapp", {}).get("enabled", False)),
+                "mobile_number": str(preferences.get("whatsapp", {}).get("mobile_number", "")),
+            },
+        }
+        email_group = QGroupBox("EMAIL ALERT")
+        email_layout = QVBoxLayout(email_group)
+        self._email_alert_enabled = QCheckBox("Enable email alerts")
+        self._email_alert_enabled.setChecked(bool(email_preferences.get("enabled", False)))
+        self._email_recipients = QLineEdit(str(email_preferences.get("recipients", "")))
+        self._email_recipients.setPlaceholderText("name@example.com, other@example.com")
+        self._email_widget = EmailWidget(
+            config_path=email_config_path,
+            recipients_provider=lambda: (
+                [
+                    address.strip()
+                    for address in self._email_recipients.text().split(",")
+                    if address.strip()
+                ]
+                or None
+            ),
+        )
+        self._email_widget.send_button.hide()
+        self._email_widget.status_changed.connect(self._show_alert_status)
+        email_layout.addWidget(self._email_alert_enabled)
+        email_layout.addWidget(QLabel("Recipient email addresses", objectName="subtle"))
+        email_layout.addWidget(self._email_recipients)
+        email_layout.addWidget(self._email_widget)
+        alerts_side.addWidget(email_group)
+
+        whatsapp_preferences = preferences.get("whatsapp", {})
+        whatsapp_group = QGroupBox("WHATSAPP ALERT")
+        whatsapp_layout = QVBoxLayout(whatsapp_group)
+        self._whatsapp_alert_enabled = QCheckBox("Enable WhatsApp alerts")
+        self._whatsapp_alert_enabled.setChecked(bool(whatsapp_preferences.get("enabled", False)))
+        self._whatsapp_mobile = QLineEdit(str(whatsapp_preferences.get("mobile_number", "")))
+        self._whatsapp_mobile.setPlaceholderText("10-digit mobile or +country code")
+        whatsapp_layout.addWidget(self._whatsapp_alert_enabled)
+        whatsapp_layout.addWidget(QLabel("Mobile number", objectName="subtle"))
+        whatsapp_layout.addWidget(self._whatsapp_mobile)
+        alerts_side.addWidget(whatsapp_group)
+        self._alert_preferences_status = QLabel("Settings are saved automatically.", objectName="subtle")
+        self._alert_preferences_status.setWordWrap(True)
+        alerts_side.addWidget(self._alert_preferences_status)
+        alerts_side.addStretch(1)
+        self._email_alert_enabled.toggled.connect(self._save_alert_preferences)
+        self._email_recipients.editingFinished.connect(self._save_alert_preferences)
+        self._whatsapp_alert_enabled.toggled.connect(self._save_alert_preferences)
+        self._whatsapp_mobile.editingFinished.connect(self._save_alert_preferences)
         source_group = QGroupBox("CAMERA SOURCE"); source_layout = QVBoxLayout(source_group)
         self._source_buttons = QButtonGroup(self); self._source_buttons.setExclusive(True)
         self._usb_radio = QRadioButton("USB"); self._rtsp_radio = QRadioButton("RTSP Camera"); self._file_radio = QRadioButton("File"); self._image_radio = QRadioButton("Image")
@@ -129,8 +195,10 @@ class LiveViewWindow(QMainWindow):
         self._feature_status = QLabel("Checked features are active.", objectName="subtle"); self._feature_status.setWordWrap(True); feature_side.addWidget(self._feature_status)
         self._view = QLabel("Waiting for camera frames…"); self._view.setAlignment(Qt.AlignmentFlag.AlignCenter); self._view.setStyleSheet("background:#101820;color:#d7dde8;font-size:16px;")
         self._view.installEventFilter(self)
-        self._event_log = QTableWidget(0,5); self._event_log.setHorizontalHeaderLabels(["Time","Event","Status","Confidence","Details"]); self._event_log.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self._event_log.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows); self._event_log.setAlternatingRowColors(True); self._event_log.verticalHeader().setVisible(False)
-        header = self._event_log.horizontalHeader(); header.setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
+        self._event_log = QTableWidget(0,6); self._event_log.setHorizontalHeaderLabels(["Time","Event","Status","Confidence","Details","Evidence"]); self._event_log.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self._event_log.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows); self._event_log.setAlternatingRowColors(True); self._event_log.verticalHeader().setVisible(False)
+        self._event_log.cellDoubleClicked.connect(lambda row, _column: self._open_evidence(row))
+        self._event_log.cellClicked.connect(lambda row, column: self._open_evidence(row) if column == 5 else None)
+        header = self._event_log.horizontalHeader(); header.setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch); header.setSectionResizeMode(5,QHeaderView.ResizeMode.ResizeToContents)
         for column in range(4): header.setSectionResizeMode(column,QHeaderView.ResizeMode.ResizeToContents)
         log_panel = QFrame(); log_layout = QVBoxLayout(log_panel); log_layout.setContentsMargins(0, 0, 0, 0); log_layout.setSpacing(6)
         log_title = QLabel("EVENT LOG"); log_title.setStyleSheet("font-weight:700;color:#34495e")
@@ -157,11 +225,43 @@ class LiveViewWindow(QMainWindow):
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._status = QStatusBar(); self.setStatusBar(self._status); self._status.showMessage("Connecting to camera…")
         self._processing_error.connect(lambda error: self._status.showMessage(f"Processing error: {error}"))
+        self._evidence_loaded.connect(self._show_evidence_dialog)
+        self._evidence_failed.connect(lambda error: self._status.showMessage(f"Evidence error: {error}"))
         self._timer = QTimer(self); self._timer.setInterval(max(16,refresh_interval_ms)); self._timer.timeout.connect(self._update_frame)
         self._processing_thread = threading.Thread(target=self._processing_loop, name="live-view-processing", daemon=True)
         self._processing_thread.start()
         if source_type == "usb" and self._usb_camera_provider is not None:
             QTimer.singleShot(0, self._refresh_usb_cameras)
+    def _show_alert_status(self, message: str) -> None:
+        self._alert_preferences_status.setText(message)
+        self._status.showMessage(message)
+    def _save_alert_preferences(self, _checked: bool | None = None) -> None:
+        if self._alert_preferences_changer is None:
+            return
+        preferences = {
+            "email": {
+                "enabled": self._email_alert_enabled.isChecked(),
+                "recipients": self._email_recipients.text().strip(),
+            },
+            "whatsapp": {
+                "enabled": self._whatsapp_alert_enabled.isChecked(),
+                "mobile_number": self._whatsapp_mobile.text().strip(),
+            },
+        }
+        error = self._alert_preferences_changer(preferences)
+        if error:
+            with QSignalBlocker(self._email_alert_enabled):
+                self._email_alert_enabled.setChecked(
+                    self._saved_alert_preferences["email"]["enabled"]
+                )
+            with QSignalBlocker(self._whatsapp_alert_enabled):
+                self._whatsapp_alert_enabled.setChecked(
+                    self._saved_alert_preferences["whatsapp"]["enabled"]
+                )
+            self._show_alert_status(error)
+            return
+        self._saved_alert_preferences = preferences
+        self._show_alert_status("Alert settings saved.")
     def start(self) -> None: self._play()
     def stop(self) -> None:
         self._processing_enabled.clear()
@@ -411,11 +511,67 @@ class LiveViewWindow(QMainWindow):
             self._feature_status.setText(f"All available detection features {action}.")
     def add_alert(self,alert: dict[str,Any]) -> None:
         self._alert_requested.emit(alert)
+    def load_alert_history(self, records: list[dict[str, Any]]) -> None:
+        """Queue newest-first persisted records into the local event table."""
+        for record in reversed(records):
+            self.add_alert(
+                {
+                    "timestamp": record.get("timestamp", ""),
+                    "event_id": record.get("event_id", ""),
+                    "event_type": record.get("event_type", "Unknown"),
+                    "status": record.get("status", "UNKNOWN"),
+                    "confidence": record.get("confidence"),
+                    "comments": record.get("details") or "—",
+                    "evidence_path": record.get("evidence_path"),
+                    "evidence_url": record.get("evidence_url"),
+                }
+            )
     def _append_alert(self,alert: dict[str,Any]) -> None:
-        confidence=alert.get("confidence"); row=[str(alert.get("timestamp","")),str(alert.get("event_type","Unknown")),str(alert.get("status","UNKNOWN")),f"{float(confidence)*100:.1f}%" if isinstance(confidence,(int,float)) else "—",str(alert.get("comments") or alert.get("remarks") or "—")]
+        confidence=alert.get("confidence"); has_evidence=bool(alert.get("event_id") or alert.get("evidence_url") or alert.get("evidence_path")); row=[str(alert.get("timestamp","")),str(alert.get("event_type","Unknown")),str(alert.get("status","UNKNOWN")),f"{float(confidence)*100:.1f}%" if isinstance(confidence,(int,float)) else "—",str(alert.get("comments") or alert.get("remarks") or "—"),"View" if has_evidence else "—"]
         self._event_log.insertRow(0)
-        for column,value in enumerate(row): item=QTableWidgetItem(value); item.setToolTip(value); self._event_log.setItem(0,column,item)
+        for column,value in enumerate(row): item=QTableWidgetItem(value); item.setToolTip("Click to view evidence" if column == 5 and has_evidence else value); item.setData(Qt.ItemDataRole.UserRole, dict(alert)); self._event_log.setItem(0,column,item)
         while self._event_log.rowCount()>100: self._event_log.removeRow(self._event_log.rowCount()-1)
+    def _open_evidence(self, row: int) -> None:
+        if self._evidence_loader is None:
+            self._status.showMessage("Evidence viewer is not configured.")
+            return
+        item = self._event_log.item(row, 0)
+        record = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(record, dict) or not (
+            record.get("event_id") or record.get("evidence_url") or record.get("evidence_path")
+        ):
+            self._status.showMessage("No evidence is available for this alert.")
+            return
+        self._status.showMessage("Loading alert evidence...")
+        def load() -> None:
+            try:
+                image_data = self._evidence_loader(record)
+                title = f"Evidence — {record.get('event_type', 'Alert')}"
+                self._evidence_loaded.emit(image_data, title)
+            except Exception as error:
+                self._evidence_failed.emit(str(error))
+        threading.Thread(target=load, name="evidence-preview-loader", daemon=True).start()
+    def _show_evidence_dialog(self, image_data: bytes, title: str) -> None:
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(image_data):
+            self._evidence_failed.emit("Stored evidence is not a readable image.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(min(1100, pixmap.width() + 40), min(800, pixmap.height() + 90))
+        layout = QVBoxLayout(dialog)
+        image_label = QLabel()
+        image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image_label.setPixmap(pixmap)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(image_label)
+        layout.addWidget(scroll, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        self._status.showMessage("Evidence loaded.")
+        dialog.exec()
     def _clear_log(self) -> None:
         self._event_log.setRowCount(0)
         self._status.showMessage("Local event log cleared.", 5000)

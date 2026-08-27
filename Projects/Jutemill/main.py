@@ -3,11 +3,18 @@
 from __future__ import annotations
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from dotenv import load_dotenv
 ########################################################################################
-PROJECT_DIR = Path(__file__).resolve().parent
-REPOSITORY_DIR = PROJECT_DIR.parents[1]
+if getattr(sys, "frozen", False):
+    REPOSITORY_DIR = Path(sys._MEIPASS)  # type: ignore[attr-defined]
+    PROJECT_DIR = REPOSITORY_DIR / "Projects" / "Jutemill"
+else:
+    PROJECT_DIR = Path(__file__).resolve().parent
+    REPOSITORY_DIR = PROJECT_DIR.parents[1]
 # Allows this file to be run directly: python Projects/Jutemill/main.py
 if str(REPOSITORY_DIR) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_DIR))
@@ -29,6 +36,7 @@ from Camera_Objects import (  # noqa: E402
     GunDetectionMonitor,
     HelmetDetectionMonitor,
     MaskDetectionMonitor,
+    PPEComplianceMonitor,
     PeoplePresenceMonitor,
     SmokeDetectionMonitor,
 )
@@ -42,7 +50,10 @@ from modules.whatsapp import (  # noqa: E402
     WhatsAppClient,
     WhatsAppError,
     load_twilio_env,
+    normalize_mobile_number,
 )
+from modules.email import EmailConfigStore, EmailSender  # noqa: E402
+from modules.alert_evidence import AlertEvidenceClient  # noqa: E402
 from ui import LiveViewWindow  # noqa: E402
 
 # Reuse the working backend Twilio credentials without duplicating secrets.
@@ -61,6 +72,7 @@ def main() -> int:
     people_monitor_config = config.get("people_presence_monitor", {})
     gate_approach_config = config.get("gate_approach_monitor", {})
     mask_monitor_config = config.get("mask_detection_monitor", {})
+    ppe_monitor_config = config.get("ppe_compliance_monitor", {})
     smoke_monitor_config = config.get("smoke_detection_monitor", {})
     gloves_monitor_config = config.get("gloves_detection_monitor", {})
     gun_monitor_config = config.get("gun_detection_monitor", {})
@@ -69,9 +81,17 @@ def main() -> int:
     flame_config = config.get("flame_monitor", {})
     forklift_config = config.get("forklift_proximity_monitor", {})
     alert_server_config = config.get("alert_server", {})
+    alert_history_config = config.get("alert_history", {})
     video_sender_config = config.get("video_sender", {})
     media_publisher_config = config.get("media_publisher", {})
     mqtt_config = config.get("mqtt", {})
+    alert_delivery_config = config.setdefault(
+        "alert_delivery",
+        {
+            "email": {"enabled": False, "recipients": ""},
+            "whatsapp": {"enabled": False, "mobile_number": ""},
+        },
+    )
 
     def create_camera(source_type: str, source_value: str):
         if source_type == "rtsp":
@@ -97,6 +117,7 @@ def main() -> int:
         "people_presence_monitor": ("Night Person Presence", people_monitor_config, lambda: PeoplePresenceMonitor(people_monitor_config, REPOSITORY_DIR)),
         "gate_approach_monitor": ("Person Moving Toward Gate", gate_approach_config, lambda: GateApproachMonitor(gate_approach_config, REPOSITORY_DIR)),
         "mask_detection_monitor": ("Face Mask", mask_monitor_config, lambda: MaskDetectionMonitor(mask_monitor_config, REPOSITORY_DIR)),
+        "ppe_compliance_monitor": ("PPE Compliance", ppe_monitor_config, lambda: PPEComplianceMonitor(ppe_monitor_config, REPOSITORY_DIR)),
         "smoke_detection_monitor": ("Smoke", smoke_monitor_config, lambda: SmokeDetectionMonitor(smoke_monitor_config, REPOSITORY_DIR)),
         "gloves_detection_monitor": ("Protective Gloves", gloves_monitor_config, lambda: GlovesDetectionMonitor(gloves_monitor_config, REPOSITORY_DIR)),
         "gun_detection_monitor": ("Gun / Weapon", gun_monitor_config, lambda: GunDetectionMonitor(gun_monitor_config, REPOSITORY_DIR)),
@@ -129,6 +150,17 @@ def main() -> int:
         section_id="GATE-1",
         camera_id="CAM-1",
         minimum_interval_seconds=2,
+    )
+    evidence_client = (
+        AlertEvidenceClient(
+            alert_history_config.get(
+                "api_url",
+                "http://127.0.0.1:3000/api/alert-evidence",
+            ),
+            jpeg_quality=int(alert_history_config.get("jpeg_quality", 90)),
+        )
+        if alert_history_config.get("enabled", True)
+        else None
     )
     video_sender = (
         VideoSender(
@@ -170,7 +202,16 @@ def main() -> int:
         if mqtt_config.get("enabled", False)
         else None
     )
-    whatsapp_client = WhatsAppClient.from_env()
+    email_config_path = REPOSITORY_DIR / "config" / "email_config.json"
+    email_store = EmailConfigStore(email_config_path)
+    email_sender = EmailSender()
+    saved_email_config = email_store.load()
+    email_delivery_preferences = alert_delivery_config.setdefault("email", {})
+    if not str(email_delivery_preferences.get("recipients", "")).strip():
+        email_delivery_preferences["recipients"] = ", ".join(
+            saved_email_config.recipients
+        )
+    delivery_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-delivery")
 
     window_name = camera_config.get("window_name", "RTSP Camera Test")
     window_width = int(camera_config.get("window_width", 640))
@@ -186,15 +227,69 @@ def main() -> int:
         if mqtt_publisher is not None:
             mqtt_publisher.start()
 
-        # All optional communication modules are initialized before this send.
-        whatsapp_result = whatsapp_client.send(
-            "VisualAI Edge Jutemill: all modules initialized successfully."
-        )
-        print(
-            "[WhatsApp] Startup test accepted: "
-            f"sid={whatsapp_result.sid} status={whatsapp_result.status}",
-            flush=True,
-        )
+        def format_alert_message(alert: dict) -> str:
+            confidence = alert.get("confidence")
+            confidence_text = (
+                f"{float(confidence) * 100:.1f}%"
+                if isinstance(confidence, (int, float))
+                else "Not available"
+            )
+            return "\n".join(
+                (
+                    "VisualAI Edge alert",
+                    f"Event: {alert.get('event_type', 'Unknown')}",
+                    f"Status: {alert.get('status', 'UNKNOWN')}",
+                    f"Confidence: {confidence_text}",
+                    f"Time: {alert.get('timestamp', '')}",
+                    f"Details: {alert.get('comments') or alert.get('remarks') or ''}",
+                )
+            )
+
+        def deliver_email(alert: dict, recipients: list[str]) -> None:
+            try:
+                email_config = replace(email_store.load(), recipients=recipients)
+                email_sender.send(
+                    email_config,
+                    subject=f"VisualAI alert: {alert.get('event_type', 'Unknown')}",
+                    message=format_alert_message(alert),
+                )
+            except Exception as error:
+                print(f"[Email] Alert delivery failed: {error}", flush=True)
+
+        def deliver_whatsapp(alert: dict, mobile_number: str) -> None:
+            try:
+                with WhatsAppClient.from_env() as client:
+                    result = client.send(
+                        format_alert_message(alert),
+                        to=mobile_number,
+                    )
+                print(
+                    f"[WhatsApp] Alert accepted: sid={result.sid} status={result.status}",
+                    flush=True,
+                )
+            except Exception as error:
+                print(f"[WhatsApp] Alert delivery failed: {error}", flush=True)
+
+        def publish_alert(alert: dict, evidence_frame) -> None:
+            window.add_alert(alert)
+            if evidence_client is not None:
+                evidence_client.send(alert, evidence_frame)
+            alert_sender.send(alert)
+            if mqtt_publisher is not None:
+                mqtt_publisher.send(alert)
+            email_preferences = alert_delivery_config.get("email", {})
+            if email_preferences.get("enabled", False):
+                recipients = [
+                    address.strip()
+                    for address in str(email_preferences.get("recipients", "")).split(",")
+                    if address.strip()
+                ]
+                if recipients:
+                    delivery_executor.submit(deliver_email, alert, recipients)
+            whatsapp_preferences = alert_delivery_config.get("whatsapp", {})
+            mobile_number = str(whatsapp_preferences.get("mobile_number", "")).strip()
+            if whatsapp_preferences.get("enabled", False) and mobile_number:
+                delivery_executor.submit(deliver_whatsapp, alert, mobile_number)
 
         def process_frame(frame):
             flame_monitor = monitor_instances["flame_monitor"]
@@ -203,6 +298,7 @@ def main() -> int:
             people_monitor = monitor_instances["people_presence_monitor"]
             gate_approach_monitor = monitor_instances["gate_approach_monitor"]
             mask_monitor = monitor_instances["mask_detection_monitor"]
+            ppe_monitor = monitor_instances["ppe_compliance_monitor"]
             smoke_monitor = monitor_instances["smoke_detection_monitor"]
             gloves_monitor = monitor_instances["gloves_detection_monitor"]
             gun_monitor = monitor_instances["gun_detection_monitor"]
@@ -223,10 +319,7 @@ def main() -> int:
                         captured_data=forklift_event,
                         comments="A person was detected inside the forklift front danger area.",
                     )
-                    window.add_alert(forklift_alert)
-                    alert_sender.send(forklift_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(forklift_alert)
+                    publish_alert(forklift_alert, frame)
 
             if monitor is not None:
                 frame = monitor.process(frame)
@@ -242,10 +335,7 @@ def main() -> int:
                         captured_data=presence_event,
                         comments="Person detected at the gate during night hours.",
                     )
-                    window.add_alert(presence_alert)
-                    alert_sender.send(presence_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(presence_alert)
+                    publish_alert(presence_alert, frame)
 
             if gate_approach_monitor is not None:
                 frame = gate_approach_monitor.process(frame)
@@ -258,10 +348,7 @@ def main() -> int:
                         captured_data=gate_event,
                         comments="A person is moving toward the gate.",
                     )
-                    window.add_alert(gate_alert)
-                    alert_sender.send(gate_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(gate_alert)
+                    publish_alert(gate_alert, frame)
 
             if mask_monitor is not None:
                 frame = mask_monitor.process(frame)
@@ -274,10 +361,21 @@ def main() -> int:
                         captured_data=mask_event,
                         comments="A person wearing a face mask was detected.",
                     )
-                    window.add_alert(mask_alert)
-                    alert_sender.send(mask_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(mask_alert)
+                    publish_alert(mask_alert, frame)
+
+            if ppe_monitor is not None:
+                frame = ppe_monitor.process(frame)
+                ppe_event = ppe_monitor.pop_alert()
+                if ppe_event is not None:
+                    missing_items = ", ".join(ppe_event["missing_items"])
+                    ppe_alert = alert_object.build(
+                        event_type="ppe_non_compliance",
+                        status="WARNING",
+                        confidence=ppe_event["maximum_confidence"],
+                        captured_data=ppe_event,
+                        comments=f"PPE missing: {missing_items}.",
+                    )
+                    publish_alert(ppe_alert, frame)
 
             if smoke_monitor is not None:
                 frame = smoke_monitor.process(frame)
@@ -290,10 +388,7 @@ def main() -> int:
                         captured_data=smoke_event,
                         comments="Smoke was detected in the camera feed.",
                     )
-                    window.add_alert(smoke_alert)
-                    alert_sender.send(smoke_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(smoke_alert)
+                    publish_alert(smoke_alert, frame)
 
             if gloves_monitor is not None:
                 frame = gloves_monitor.process(frame)
@@ -306,10 +401,7 @@ def main() -> int:
                         captured_data=gloves_event,
                         comments="Protective gloves were detected.",
                     )
-                    window.add_alert(gloves_alert)
-                    alert_sender.send(gloves_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(gloves_alert)
+                    publish_alert(gloves_alert, frame)
 
             if gun_monitor is not None:
                 frame = gun_monitor.process(frame)
@@ -322,10 +414,7 @@ def main() -> int:
                         captured_data=gun_event,
                         comments="A visible gun was detected in the camera feed.",
                     )
-                    window.add_alert(gun_alert)
-                    alert_sender.send(gun_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(gun_alert)
+                    publish_alert(gun_alert, frame)
 
             if helmet_monitor is not None:
                 frame = helmet_monitor.process(frame)
@@ -338,10 +427,7 @@ def main() -> int:
                         captured_data=helmet_event,
                         comments="A person without a safety helmet was detected in the focus area.",
                     )
-                    window.add_alert(helmet_alert)
-                    alert_sender.send(helmet_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(helmet_alert)
+                    publish_alert(helmet_alert, frame)
 
             if cycle_monitor is not None:
                 frame = cycle_monitor.process(frame)
@@ -354,10 +440,7 @@ def main() -> int:
                         captured_data=cycle_event,
                         comments="A cycle was detected in the camera feed.",
                     )
-                    window.add_alert(cycle_alert)
-                    alert_sender.send(cycle_alert)
-                    if mqtt_publisher is not None:
-                        mqtt_publisher.send(cycle_alert)
+                    publish_alert(cycle_alert, frame)
 
             if video_sender is not None:
                 video_sender.publish(frame)
@@ -419,12 +502,48 @@ def main() -> int:
                     monitor_instances[feature_key] = factory()
                 feature_config["enabled"] = enabled
                 if not enabled:
+                    monitor = monitor_instances[feature_key]
+                    close_monitor = getattr(monitor, "close", None)
+                    if callable(close_monitor):
+                        close_monitor()
                     monitor_instances[feature_key] = None
                 save_config()
             except Exception as error:
                 feature_config["enabled"] = False
                 monitor_instances[feature_key] = None
                 return f"Could not enable {label}: {error}"
+            return None
+
+        def change_alert_preferences(preferences: dict) -> str | None:
+            email_preferences = preferences.get("email", {})
+            recipients = [
+                address.strip()
+                for address in str(email_preferences.get("recipients", "")).split(",")
+                if address.strip()
+            ]
+            whatsapp_preferences = preferences.get("whatsapp", {})
+            mobile_number = str(whatsapp_preferences.get("mobile_number", "")).strip()
+            if mobile_number:
+                try:
+                    mobile_number = normalize_mobile_number(mobile_number)
+                except WhatsAppError:
+                    # Keep partially entered values so users can enable a channel
+                    # first and finish its destination without losing either edit.
+                    pass
+            alert_delivery_config.clear()
+            alert_delivery_config.update(
+                {
+                    "email": {
+                        "enabled": bool(email_preferences.get("enabled", False)),
+                        "recipients": ", ".join(recipients),
+                    },
+                    "whatsapp": {
+                        "enabled": bool(whatsapp_preferences.get("enabled", False)),
+                        "mobile_number": mobile_number,
+                    },
+                }
+            )
+            save_config()
             return None
 
         detection_features = {
@@ -452,11 +571,31 @@ def main() -> int:
             saved_usb_index=str(camera_config.get("usb_index", 0)),
             detection_features=detection_features,
             feature_changer=change_detection_feature,
+            alert_preferences=alert_delivery_config,
+            alert_preferences_changer=change_alert_preferences,
+            email_config_path=email_config_path,
+            evidence_loader=(evidence_client.fetch_image if evidence_client else None),
             title=window_name,
             width=window_width,
             height=window_height,
         )
         window.show()
+        if evidence_client is not None:
+            def load_previous_alerts() -> None:
+                try:
+                    records = evidence_client.fetch_latest(
+                        int(alert_history_config.get("history_limit", 100))
+                    )
+                    window.load_alert_history(records)
+                    print(f"[EVIDENCE] Loaded {len(records)} previous alerts", flush=True)
+                except Exception as error:
+                    print(f"[EVIDENCE] History load failed: {error}", flush=True)
+
+            threading.Thread(
+                target=load_previous_alerts,
+                name="alert-history-loader",
+                daemon=True,
+            ).start()
         QTimer.singleShot(0, window.start)
         app.exec()
     except (
@@ -471,13 +610,19 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\nCamera test stopped.")
     finally:
+        for monitor in monitor_instances.values():
+            close_monitor = getattr(monitor, "close", None)
+            if callable(close_monitor):
+                close_monitor()
         if video_sender is not None:
             video_sender.close()
         if media_publisher is not None:
             media_publisher.close()
         if mqtt_publisher is not None:
             mqtt_publisher.close()
-        whatsapp_client.close()
+        delivery_executor.shutdown(wait=False, cancel_futures=True)
+        if evidence_client is not None:
+            evidence_client.close()
         alert_sender.close()
         if alert_server is not None:
             alert_server.stop()

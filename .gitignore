@@ -150,6 +150,7 @@ activemq-data/
 # Environments
 .env
 .envrc
+config/email_config.json
 .venv
 env/
 venv/

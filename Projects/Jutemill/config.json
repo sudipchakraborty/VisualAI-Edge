@@ -20,6 +20,12 @@
         "host": "127.0.0.1",
         "port": 5000
     },
+    "alert_history": {
+        "enabled": true,
+        "api_url": "http://127.0.0.1:3000/api/alert-evidence",
+        "history_limit": 100,
+        "jpeg_quality": 90
+    },
     "mqtt": {
         "enabled": true,
         "host": "178.238.231.143",
@@ -108,13 +114,29 @@
         "enabled": false,
         "model_path": "models/weights/mask_detection.pt",
         "device": "cuda:0",
-        "confidence_threshold": 0.25,
+        "confidence_threshold": 0.75,
         "mask_class_names": [
             "Bermasker"
         ],
-        "minimum_consecutive_frames": 2,
+        "minimum_consecutive_frames": 5,
         "alert_cooldown_seconds": 10,
-        "absence_frames_to_reset": 5
+        "absence_frames_to_reset": 8
+    },
+    "ppe_compliance_monitor": {
+        "enabled": false,
+        "model_path": "models/weights/gloves_detection.pt",
+        "person_model_path": "models/weights/yolov8n.pt",
+        "mask_model_path": "models/weights/mask_detection.pt",
+        "device": "cuda:0",
+        "confidence_threshold": 0.25,
+        "person_confidence_threshold": 0.35,
+        "mask_confidence_threshold": 0.75,
+        "image_size": 960,
+        "required_gloves": 2,
+        "minimum_violation_frames": 3,
+        "beep_frequency": 1400,
+        "beep_duration_ms": 350,
+        "beep_gap_seconds": 0.15
     },
     "smoke_detection_monitor": {
         "enabled": false,
@@ -202,5 +224,15 @@
         "minimum_consecutive_frames": 3,
         "alarm_duration_seconds": 5,
         "alarm_cooldown_seconds": 10
+    },
+    "alert_delivery": {
+        "email": {
+            "enabled": false,
+            "recipients": ""
+        },
+        "whatsapp": {
+            "enabled": false,
+            "mobile_number": ""
+        }
     }
 }
