@@ -8,7 +8,7 @@ from typing import Any
 import cv2
 from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSlider, QSizePolicy, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from modules.email import EmailWidget
 
@@ -32,7 +32,7 @@ class LiveViewWindow(QMainWindow):
     _processing_error = Signal(str)
     _evidence_loaded = Signal(object, str)
     _evidence_failed = Signal(str)
-    def __init__(self, frame_provider: FrameProvider, frame_processor: FrameProcessor, *, source_type: str, source_value: str, source_changer: SourceChanger, usb_cameras: list[tuple[str, int]] | None = None, usb_camera_provider: UsbCameraProvider | None = None, playback_controller: PlaybackController | None = None, saved_rtsp_url: str = "", saved_file_path: str = "", saved_image_path: str = "", saved_usb_index: str = "0", detection_features: dict[str, tuple[str, bool]] | None = None, feature_changer: FeatureChanger | None = None, alert_preferences: dict[str, Any] | None = None, alert_preferences_changer: AlertPreferencesChanger | None = None, email_config_path: str | Path | None = None, evidence_loader: EvidenceLoader | None = None, title: str = "VisualAI Edge", width: int = 1200, height: int = 760, refresh_interval_ms: int = 1) -> None:
+    def __init__(self, frame_provider: FrameProvider, frame_processor: FrameProcessor, *, source_type: str, source_value: str, source_changer: SourceChanger, usb_cameras: list[tuple[str, int]] | None = None, usb_camera_provider: UsbCameraProvider | None = None, playback_controller: PlaybackController | None = None, playback_position_provider: Callable[[], tuple[int, int, float]] | None = None, video_seeker: Callable[[int], tuple[bool, Any]] | None = None, saved_rtsp_url: str = "", saved_file_path: str = "", saved_image_path: str = "", saved_usb_index: str = "0", detection_features: dict[str, tuple[str, bool]] | None = None, feature_changer: FeatureChanger | None = None, alert_preferences: dict[str, Any] | None = None, alert_preferences_changer: AlertPreferencesChanger | None = None, email_config_path: str | Path | None = None, evidence_loader: EvidenceLoader | None = None, title: str = "VisualAI Edge", width: int = 1200, height: int = 760, refresh_interval_ms: int = 1) -> None:
         super().__init__()
         self._frame_provider, self._frame_processor, self._source_changer = frame_provider, frame_processor, source_changer
         self._feature_changer = feature_changer
@@ -44,6 +44,9 @@ class LiveViewWindow(QMainWindow):
         self._usb_scan_signals.completed.connect(self._usb_scan_completed)
         self._usb_scan_signals.failed.connect(self._usb_scan_failed)
         self._playback_controller = playback_controller
+        self._playback_position_provider = playback_position_provider
+        self._video_seeker = video_seeker
+        self._seek_generation = 0
         self._active_source_type = source_type
         self._active_source_value = source_value
         self._image_zoom = 1.0
@@ -152,17 +155,19 @@ class LiveViewWindow(QMainWindow):
         self._file_path = QLineEdit(source_value if source_type == "video" else saved_file_path); self._file_path.setPlaceholderText("Recorded video file"); self._file_path.setReadOnly(True)
         self._browse_button = QPushButton("Browse"); self._browse_button.clicked.connect(self._browse_video)
         file_row = QHBoxLayout(); file_row.addWidget(self._file_radio); file_row.addWidget(self._file_path, 1); file_row.addWidget(self._browse_button); file_layout.addLayout(file_row)
-        video_navigation = QHBoxLayout()
         self._previous_video_button = QPushButton("Previous"); self._previous_video_button.clicked.connect(lambda: self._navigate_folder_source("video", -1))
         self._next_video_button = QPushButton("Next"); self._next_video_button.clicked.connect(lambda: self._navigate_folder_source("video", 1))
-        video_navigation.addWidget(self._previous_video_button, 1); video_navigation.addSpacing(8); video_navigation.addWidget(self._next_video_button, 1); file_layout.addLayout(video_navigation)
         self._populate_usb_cameras(usb_cameras or [], source_value if source_type == "usb" else saved_usb_index)
         {"usb": self._usb_radio, "rtsp": self._rtsp_radio, "video": self._file_radio, "image": self._image_radio}.get(source_type, self._rtsp_radio).setChecked(True)
-        playback_buttons = QHBoxLayout()
+        self._seek_slider = QSlider(Qt.Orientation.Horizontal)
+        self._seek_slider.setAccessibleName("Video position")
+        self._seek_slider.setEnabled(False)
+        self._seek_slider.sliderReleased.connect(self._seek_video)
+        self._seek_slider.valueChanged.connect(self._seek_value_changed)
+        self._seek_time = QLabel("00:00 / 00:00")
         self._play_button = QPushButton("Play"); self._play_button.clicked.connect(self._play)
         self._pause_button = QPushButton("Pause"); self._pause_button.clicked.connect(self._pause)
         self._stop_button = QPushButton("Stop"); self._stop_button.clicked.connect(self._stop_playback)
-        playback_buttons.addWidget(self._play_button, 1); playback_buttons.addSpacing(8); playback_buttons.addWidget(self._pause_button, 1); playback_buttons.addSpacing(8); playback_buttons.addWidget(self._stop_button, 1); file_layout.addLayout(playback_buttons)
         source_side.addWidget(file_group)
         self._source_status = QLabel("Ready", objectName="subtle"); self._source_status.setWordWrap(True); source_side.addWidget(self._source_status); source_side.addStretch(1)
         self._feature_checks: dict[str, QCheckBox] = {}
@@ -206,7 +211,23 @@ class LiveViewWindow(QMainWindow):
         clear_log_button = QPushButton("Clear log"); clear_log_button.clicked.connect(self._clear_log)
         export_log_button = QPushButton("Export log"); export_log_button.clicked.connect(self._export_log)
         log_actions.addWidget(clear_log_button); log_actions.addWidget(export_log_button); log_layout.addLayout(log_actions); log_layout.addWidget(self._event_log)
-        right = QSplitter(Qt.Orientation.Vertical); right.addWidget(self._view); right.addWidget(log_panel); right.setStretchFactor(0,3); right.setStretchFactor(1,2); right.setSizes([max(300,height-300),280])
+        video_panel = QFrame()
+        video_layout = QVBoxLayout(video_panel)
+        video_layout.setContentsMargins(0, 0, 0, 0)
+        video_layout.setSpacing(6)
+        video_layout.addWidget(self._view, 1)
+        seek_row = QHBoxLayout()
+        seek_row.setContentsMargins(8, 0, 8, 0)
+        seek_row.addWidget(self._seek_slider, 1)
+        seek_row.addWidget(self._seek_time)
+        video_layout.addLayout(seek_row)
+        playback_buttons = QHBoxLayout()
+        playback_buttons.setContentsMargins(8, 0, 8, 6)
+        playback_buttons.setSpacing(8)
+        for button in (self._previous_video_button, self._play_button, self._pause_button, self._stop_button, self._next_video_button):
+            playback_buttons.addWidget(button, 1)
+        video_layout.addLayout(playback_buttons)
+        right = QSplitter(Qt.Orientation.Vertical); right.addWidget(video_panel); right.addWidget(log_panel); right.setStretchFactor(0,3); right.setStretchFactor(1,2); right.setSizes([max(300,height-300),280])
         root = QFrame(); root_layout = QHBoxLayout(root); root_layout.setContentsMargins(0, 0, 0, 0); root_layout.setSpacing(0)
         root_layout.addWidget(sidebar); root_layout.addWidget(right, 1); self.setCentralWidget(root)
         for button in self.findChildren(QPushButton):
@@ -474,10 +495,53 @@ class LiveViewWindow(QMainWindow):
         self._usb_scan_in_progress = False
         self._refresh_usb_button.setEnabled(self._selected_source_type() == "usb")
         self._source_status.setText(f"Could not search for USB cameras: {error}")
+    @staticmethod
+    def _format_video_time(seconds: float) -> str:
+        seconds = max(0, int(seconds))
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+    def _refresh_seek_bar(self) -> None:
+        position, count, fps = self._playback_position_provider() if self._playback_position_provider else (0, 0, 0.0)
+        enabled = self._active_source_type == "video" and count > 0 and self._video_seeker is not None
+        self._seek_slider.setEnabled(enabled)
+        if self._seek_slider.isSliderDown():
+            return
+        with QSignalBlocker(self._seek_slider):
+            self._seek_slider.setRange(0, max(0, count - 1))
+            self._seek_slider.setValue(position)
+        self._show_seek_time(position, count, fps)
+
+    def _show_seek_time(self, position: int, count: int, fps: float) -> None:
+        self._seek_time.setText(f"{self._format_video_time(position / fps)} / {self._format_video_time(count / fps)}" if fps > 0 else "--:-- / --:--")
+
+    def _seek_value_changed(self, value: int) -> None:
+        if self._playback_position_provider:
+            _, count, fps = self._playback_position_provider()
+            self._show_seek_time(value, count, fps)
+        if not self._seek_slider.isSliderDown():
+            self._seek_video()
+
+    def _seek_video(self) -> None:
+        if self._video_seeker is None or not self._seek_slider.isEnabled():
+            return
+        self._seek_generation += 1
+        success, frame = self._video_seeker(self._seek_slider.value())
+        if not success or frame is None:
+            self._source_status.setText("Could not seek to the selected video position.")
+            return
+        with self._frame_lock:
+            self._seek_generation += 1
+            self._latest_processed_frame = frame
+            self._processed_sequence += 1
+        self._update_frame()
+
     def _play(self) -> None:
         error = self._playback_controller("play") if self._playback_controller is not None else None
         if error:
             self._source_status.setText(error); return
+        self._refresh_seek_bar()
         self._processing_enabled.set()
         self._timer.start(); self._source_status.setText("Playing live source.")
     def _pause(self) -> None:
@@ -485,6 +549,7 @@ class LiveViewWindow(QMainWindow):
     def _stop_playback(self) -> None:
         self._processing_enabled.clear(); self._timer.stop()
         error = self._playback_controller("stop") if self._playback_controller is not None else None
+        self._refresh_seek_bar()
         self._view.clear(); self._view.setText("Playback stopped")
         self._source_status.setText(error or "Playback stopped.")
     def _toggle_feature(self, feature_key: str, enabled: bool) -> None:
@@ -609,6 +674,7 @@ class LiveViewWindow(QMainWindow):
             if not self._processing_enabled.wait(timeout=0.1):
                 continue
             try:
+                generation = self._seek_generation
                 success, frame = self._frame_provider()
                 if not success or frame is None:
                     self._processing_shutdown.wait(0.01)
@@ -616,9 +682,11 @@ class LiveViewWindow(QMainWindow):
                 frame = self._frame_processor(frame)
                 if frame is None:
                     continue
-                if not self._processing_enabled.is_set():
+                if not self._processing_enabled.is_set() or generation != self._seek_generation:
                     continue
                 with self._frame_lock:
+                    if generation != self._seek_generation:
+                        continue
                     self._latest_processed_frame = frame
                     self._processed_sequence += 1
             except Exception as error:
@@ -658,6 +726,7 @@ class LiveViewWindow(QMainWindow):
         self._view.setPixmap(scaled)
 
     def _update_frame(self) -> None:
+        self._refresh_seek_bar()
         try:
             with self._frame_lock:
                 if self._processed_sequence == self._displayed_sequence:

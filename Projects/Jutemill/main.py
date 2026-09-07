@@ -556,6 +556,14 @@ def main() -> int:
             read_latest = getattr(camera, "read_latest", None)
             return read_latest() if callable(read_latest) else camera.read()
 
+        def playback_position():
+            camera = camera_ref["camera"]
+            return camera.playback_position() if isinstance(camera, VideoFileCamera) else (0, 0, 0.0)
+
+        def seek_video(frame_index):
+            camera = camera_ref["camera"]
+            return camera.seek(frame_index) if isinstance(camera, VideoFileCamera) else (False, None)
+
         window = LiveViewWindow(
             read_frame,
             process_frame,
@@ -565,6 +573,8 @@ def main() -> int:
             usb_cameras=[],
             usb_camera_provider=list_available_cameras,
             playback_controller=control_playback,
+            playback_position_provider=playback_position,
+            video_seeker=seek_video,
             saved_rtsp_url=str(camera_config.get("rtsp_url", "")),
             saved_file_path=str(camera_config.get("video_file", "")),
             saved_image_path=str(camera_config.get("image_file", "")),
